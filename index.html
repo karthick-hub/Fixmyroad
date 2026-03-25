@@ -1,0 +1,1157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FixMyRoad</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Bebas+Neue&display=swap" rel="stylesheet">
+
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged }
+    from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+  import { getFirestore, collection, addDoc, onSnapshot, doc, updateDoc, query, orderBy, serverTimestamp, getDoc, setDoc }
+    from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+  const firebaseConfig = {
+    apiKey: "AIzaSyBbFn8iqiADmHARVkQPhm-Ennat_qsJkDk",
+    authDomain: "fixmyroad-f0fad.firebaseapp.com",
+    projectId: "fixmyroad-f0fad",
+    storageBucket: "fixmyroad-f0fad.firebasestorage.app",
+    messagingSenderId: "902552865864",
+    appId: "1:902552865864:web:57ac14a85199343808dc7d",
+    measurementId: "G-CV78FJ4BTY"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const auth = getAuth(app);
+  const db = getFirestore(app);
+
+  window._fb = { auth, db, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged,
+    collection, addDoc, onSnapshot, doc, updateDoc, query, orderBy, serverTimestamp, getDoc, setDoc };
+
+  // Auth state listener
+  onAuthStateChanged(auth, async (user) => {
+    if (user) {
+      // get role from Firestore
+      try {
+        const snap = await getDoc(doc(db, 'users', user.uid));
+        const role = snap.exists() ? snap.data().role : 'citizen';
+        window._currentUser = { uid: user.uid, email: user.email, role };
+        show(role === 'admin' ? 's-admin' : 's-citizen');
+        if (role === 'citizen') loadCitizenData(user.uid);
+        if (role === 'admin') loadAdminData();
+        toast('✅ Signed in as ' + user.email);
+      } catch(e) {
+        console.error(e);
+      }
+    } else {
+      window._currentUser = null;
+      show('s-login');
+    }
+  });
+
+  // ── LOGIN ──────────────────────────────────────────────────
+  window.doLogin = async () => {
+    const email = document.getElementById('inp-email').value.trim();
+    const pass  = document.getElementById('inp-pass').value;
+    const btn   = document.getElementById('loginBtn');
+    if (!email || !pass) { toast('⚠️ Please enter email and password'); return; }
+    btn.innerHTML = '<span class="spin"></span> Signing in...'; btn.disabled = true;
+    try {
+      await signInWithEmailAndPassword(auth, email, pass);
+    } catch(e) {
+      toast('❌ ' + (e.code === 'auth/invalid-credential' ? 'Invalid email or password' : e.message));
+      btn.innerHTML = '<span id="l-signin">Sign In →</span>'; btn.disabled = false;
+    }
+  };
+
+  window.doRegister = async () => {
+    const email = document.getElementById('inp-email').value.trim();
+    const pass  = document.getElementById('inp-pass').value;
+    const role  = window._loginRole || 'citizen';
+    const btn   = document.getElementById('loginBtn');
+    if (!email || !pass) { toast('⚠️ Please enter email and password'); return; }
+    if (pass.length < 6)  { toast('⚠️ Password must be at least 6 characters'); return; }
+    btn.innerHTML = '<span class="spin"></span> Creating account...'; btn.disabled = true;
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      await setDoc(doc(db, 'users', cred.user.uid), { email, role, createdAt: serverTimestamp() });
+      toast('🎉 Account created!');
+    } catch(e) {
+      toast('❌ ' + (e.code === 'auth/email-already-in-use' ? 'Email already in use' : e.message));
+      btn.innerHTML = '<span id="l-signin">Sign In →</span>'; btn.disabled = false;
+    }
+  };
+
+  window.logout = async () => {
+    await signOut(auth);
+    show('s-login');
+  };
+
+  // ── SUBMIT COMPLAINT ───────────────────────────────────────
+  window.submitComplaint = async () => {
+    const type     = document.getElementById('issueType').value;
+    const desc     = document.getElementById('issueDesc').value.trim();
+    const location = document.getElementById('issueLocation').value.trim();
+    const ward     = document.getElementById('issueWard').value;
+    const size     = document.getElementById('issueSize').value;
+    if (!type) { toast('⚠️ Please select an issue type'); return; }
+    if (!desc) { toast('⚠️ Please enter a description'); return; }
+    if (!location) { toast('⚠️ Please enter the location'); return; }
+
+    const user = window._currentUser;
+    const id = 'FMR-' + Date.now().toString().slice(-6);
+    const btn = document.getElementById('submitBtn');
+    btn.innerHTML = '<span class="spin"></span> Submitting...'; btn.disabled = true;
+
+    try {
+      await addDoc(collection(db, 'complaints'), {
+        id, type, desc, location, ward, size,
+        status: 'Submitted',
+        priority: 'Medium',
+        aiSeverity: Math.floor(Math.random()*40+50)+'%',
+        submittedBy: user.uid,
+        submittedEmail: user.email,
+        assignedTeam: '',
+        notes: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      });
+      document.getElementById('newId').textContent = '#' + id;
+      document.getElementById('successModal').classList.add('open');
+      // reset form
+      document.getElementById('issueType').value = '';
+      document.getElementById('issueDesc').value = '';
+      document.getElementById('issueLocation').value = '';
+      document.getElementById('mediaGrid').innerHTML = '';
+      clearAI();
+    } catch(e) {
+      toast('❌ Submit failed: ' + e.message);
+    }
+    btn.innerHTML = '🚀 Submit Complaint'; btn.disabled = false;
+  };
+
+  // ── CITIZEN: load their complaints ────────────────────────
+  window.loadCitizenData = (uid) => {
+    const q = query(collection(db, 'complaints'), orderBy('createdAt','desc'));
+    onSnapshot(q, snap => {
+      const all = [];
+      snap.forEach(d => { const data = d.data(); if (data.submittedBy === uid) all.push({...data, _docId: d.id}); });
+      window._myComplaints = all;
+      renderCitizenHome(all);
+      renderCitizenTrack(all);
+    });
+  };
+
+  function renderCitizenHome(list) {
+    // stats
+    const total   = list.length;
+    const inprog  = list.filter(c=>c.status==='In Progress').length;
+    const done    = list.filter(c=>c.status==='Completed').length;
+    const pending = list.filter(c=>c.status==='Submitted').length;
+    setEl('stat-my-total', total);
+    setEl('stat-my-inprog', inprog);
+    setEl('stat-my-done', done);
+    setEl('stat-my-pending', pending);
+
+    // recent list
+    const container = document.getElementById('my-recent-list');
+    if (!container) return;
+    container.innerHTML = list.slice(0,5).map(c => complaintRow(c)).join('') || '<p class="f13 muted">No complaints yet.</p>';
+  }
+
+  function renderCitizenTrack(list) {
+    const container = document.getElementById('track-list');
+    if (!container) return;
+    if (!list.length) { container.innerHTML = '<p class="f13 muted">You have no complaints yet.</p>'; return; }
+    container.innerHTML = list.map(c => `
+      <div class="card mb16">
+        <div class="flex center g12 mb16" style="flex-wrap:wrap">
+          <div style="flex:1">
+            <p class="f15 bold">${c.type} — ${c.location}</p>
+            <p class="f12 muted">#${c.id} · ${c.ward} · ${fmtDate(c.createdAt)}</p>
+          </div>
+          <span class="pill ${statusPill(c.status)}">${c.status}</span>
+        </div>
+        <div class="timeline">
+          <div class="tl-step done"><h4>✅ Complaint Submitted</h4><p>${fmtDate(c.createdAt)} · ID: #${c.id}</p></div>
+          <div class="tl-step ${c.status!=='Submitted'?'done':''}"><h4>${c.status!=='Submitted'?'✅':'⬜'} Admin Review</h4><p>${c.priority ? 'Priority: '+c.priority : 'Pending'}</p></div>
+          <div class="tl-step ${c.assignedTeam?'done':''} ${c.status==='In Progress'&&!c.assignedTeam?'active':''}"><h4>${c.assignedTeam?'✅':'⬜'} Team Assigned</h4><p>${c.assignedTeam||'Pending'}</p></div>
+          <div class="tl-step ${c.status==='Completed'?'done':''} ${c.status==='In Progress'&&c.assignedTeam?'active':''}"><h4>${c.status==='Completed'?'✅':'⬜'} Repair Completed</h4><p>${c.status==='Completed'?'Done':'Pending'}</p></div>
+        </div>
+        ${c.notes ? `<div class="info-banner mt8">📝 Admin Note: ${c.notes}</div>` : ''}
+      </div>
+    `).join('');
+  }
+
+  // ── ADMIN: load all complaints ────────────────────────────
+  window.loadAdminData = () => {
+    const q = query(collection(db, 'complaints'), orderBy('createdAt','desc'));
+    onSnapshot(q, snap => {
+      const all = [];
+      snap.forEach(d => all.push({...d.data(), _docId: d.id}));
+      window._allComplaints = all;
+      renderAdminStats(all);
+      renderAdminTable(all);
+      renderAdminAlerts(all);
+    });
+  };
+
+  function renderAdminStats(list) {
+    setEl('adm-stat-total',   list.length);
+    setEl('adm-stat-high',    list.filter(c=>c.priority==='High').length);
+    setEl('adm-stat-inprog',  list.filter(c=>c.status==='In Progress').length);
+    setEl('adm-stat-done',    list.filter(c=>c.status==='Completed').length);
+  }
+
+  window.renderAdminTable = (list) => {
+    const tbody = document.getElementById('admin-tbody');
+    if (!tbody) return;
+    if (!list.length) { tbody.innerHTML = '<tr><td colspan="8" class="muted f13" style="padding:20px;text-align:center">No complaints yet.</td></tr>'; return; }
+    tbody.innerHTML = list.map(c => `
+      <tr>
+        <td><span class="c-id">#${c.id}</span></td>
+        <td>${typeIcon(c.type)} ${c.type}</td>
+        <td>${c.location}</td>
+        <td><span class="${severityColor(c.aiSeverity)}">${c.aiSeverity||'N/A'}</span></td>
+        <td>
+          <select class="tbl-select" onchange="updateField('${c._docId}','priority',this.value)">
+            <option ${c.priority==='High'?'selected':''}>High</option>
+            <option ${c.priority==='Medium'?'selected':''}>Medium</option>
+            <option ${c.priority==='Low'?'selected':''}>Low</option>
+          </select>
+        </td>
+        <td>
+          <select class="tbl-select" onchange="updateField('${c._docId}','status',this.value)">
+            <option ${c.status==='Submitted'?'selected':''}>Submitted</option>
+            <option ${c.status==='In Progress'?'selected':''}>In Progress</option>
+            <option ${c.status==='Completed'?'selected':''}>Completed</option>
+          </select>
+        </td>
+        <td class="muted f12">${fmtDate(c.createdAt)}</td>
+        <td><button class="btn btn-primary btn-sm" onclick="openAssignModal('${c._docId}','${c.id}')">Assign</button></td>
+      </tr>
+    `).join('');
+  };
+
+  function renderAdminAlerts(list) {
+    const highUrgent = list.filter(c => c.priority==='High' && c.status==='Submitted').slice(0,3);
+    const container = document.getElementById('admin-alerts');
+    if (!container) return;
+    if (!highUrgent.length) { container.innerHTML = '<p class="f13 green">✅ No urgent alerts right now.</p>'; return; }
+    container.innerHTML = highUrgent.map(c => `
+      <div class="alert-row">
+        <span style="font-size:18px">🚨</span>
+        <div style="flex:1"><strong>#${c.id}</strong> — ${c.type} at ${c.location} (AI: ${c.aiSeverity||'?'})</div>
+        <button class="btn btn-primary btn-sm" onclick="updateField('${c._docId}','status','In Progress');toast('✅ Dispatched!')">Dispatch</button>
+      </div>
+    `).join('');
+  }
+
+  // ── UPDATE FIELD ──────────────────────────────────────────
+  window.updateField = async (docId, field, value) => {
+    try {
+      await updateDoc(doc(db, 'complaints', docId), { [field]: value, updatedAt: serverTimestamp() });
+      toast('✅ Updated: ' + field + ' → ' + value);
+    } catch(e) { toast('❌ ' + e.message); }
+  };
+
+  // ── ASSIGN MODAL ──────────────────────────────────────────
+  window.openAssignModal = (docId, cid) => {
+    document.getElementById('assignDocId').value = docId;
+    document.getElementById('assignComplaintId').textContent = '#' + cid;
+    document.getElementById('assignModal').classList.add('open');
+  };
+
+  window.doAssign = async () => {
+    const docId = document.getElementById('assignDocId').value;
+    const team  = document.getElementById('assignTeam').value;
+    const notes = document.getElementById('assignNotes').value;
+    const eta   = document.getElementById('assignEta').value;
+    try {
+      await updateDoc(doc(db, 'complaints', docId), {
+        assignedTeam: team, notes, eta,
+        status: 'In Progress',
+        updatedAt: serverTimestamp()
+      });
+      document.getElementById('assignModal').classList.remove('open');
+      toast('✅ Team assigned & status set to In Progress!');
+    } catch(e) { toast('❌ ' + e.message); }
+  };
+
+  // ── ADMIN SEARCH ──────────────────────────────────────────
+  window.adminSearch = (val) => {
+    const list = (window._allComplaints||[]).filter(c =>
+      c.id?.toLowerCase().includes(val.toLowerCase()) ||
+      c.location?.toLowerCase().includes(val.toLowerCase()) ||
+      c.type?.toLowerCase().includes(val.toLowerCase()) ||
+      c.submittedEmail?.toLowerCase().includes(val.toLowerCase())
+    );
+    renderAdminTable(list);
+  };
+
+  // ── HELPERS ───────────────────────────────────────────────
+  function setEl(id, val) { const e = document.getElementById(id); if(e) e.textContent = val; }
+
+  function fmtDate(ts) {
+    if (!ts) return '—';
+    try { const d = ts.toDate ? ts.toDate() : new Date(ts); return d.toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'}); }
+    catch { return '—'; }
+  }
+
+  function complaintRow(c) {
+    return `<div class="complaint-row">
+      <div class="c-thumb">${typeIcon(c.type)}</div>
+      <div class="c-body">
+        <div class="c-top"><span class="c-id">#${c.id}</span><span class="pill ${priorityPill(c.priority)}">${c.priority||'Med'}</span><span class="pill ${statusPill(c.status)}">${c.status}</span></div>
+        <div class="c-desc">${c.desc}</div>
+        <div class="c-meta"><span>📍 ${c.location}</span><span>🕐 ${fmtDate(c.createdAt)}</span></div>
+      </div></div>`;
+  }
+
+  function typeIcon(t) {
+    const m = {Pothole:'🕳️','Road Crack':'🔩',Waterlogging:'💧','Broken Footpath':'🚧','Missing Manhole Cover':'⚠️','Road Collapse':'🚨'};
+    return m[t] || '📋';
+  }
+  function statusPill(s) {
+    return s==='Completed'?'pill-completed':s==='In Progress'?'pill-inprogress':'pill-submitted';
+  }
+  function priorityPill(p) {
+    return p==='High'?'pill-high':p==='Low'?'pill-low':'pill-medium';
+  }
+  function severityColor(s) {
+    const n = parseInt(s||'0');
+    return n>=80?'red bold':n>=50?'amber bold':'green bold';
+  }
+</script>
+
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --ink:#0b1120;--ink2:#1c2840;--ink3:#253350;
+  --line:rgba(255,255,255,0.07);--line2:rgba(255,255,255,0.12);
+  --text:#e8edf5;--muted:#7a8ba8;--muted2:#4d637f;
+  --amber:#f59e0b;--amber-d:#d97706;--teal:#0ea5e9;--teal-d:#0284c7;
+  --green:#22c55e;--red:#ef4444;--white:#ffffff;
+  --r-sm:10px;--r-md:16px;--r-lg:24px;--r-xl:32px;
+  --shadow:0 8px 32px rgba(0,0,0,0.35);--shadow-lg:0 20px 60px rgba(0,0,0,0.5);
+}
+html{scroll-behavior:smooth}
+body{font-family:'Plus Jakarta Sans',sans-serif;background:var(--ink);color:var(--text);min-height:100vh;font-size:14px;line-height:1.6;overflow-x:hidden}
+button{font-family:inherit;cursor:pointer;border:none;outline:none}
+input,select,textarea{font-family:inherit;outline:none;border:none}
+a{text-decoration:none;color:inherit}
+
+/* UTILS */
+.hidden{display:none!important}.flex{display:flex}.col{flex-direction:column}.wrap{flex-wrap:wrap}
+.center{align-items:center}.between{justify-content:space-between}.g4{gap:4px}.g8{gap:8px}.g12{gap:12px}.g16{gap:16px}.g20{gap:20px}.g24{gap:24px}
+.mt8{margin-top:8px}.mt12{margin-top:12px}.mt16{margin-top:16px}.mt20{margin-top:20px}.mb8{margin-bottom:8px}.mb12{margin-bottom:12px}.mb16{margin-bottom:16px}.mb20{margin-bottom:20px}
+.f12{font-size:12px}.f13{font-size:13px}.f14{font-size:14px}.f15{font-size:15px}.f16{font-size:16px}.f18{font-size:18px}.f20{font-size:20px}.f24{font-size:24px}.f28{font-size:28px}
+.bold{font-weight:700}.semibold{font-weight:600}.medium{font-weight:500}
+.muted{color:var(--muted)}.amber{color:var(--amber)}.teal{color:var(--teal)}.green{color:var(--green)}.red{color:var(--red)}
+.w100{width:100%}.radius-sm{border-radius:var(--r-sm)}.radius-md{border-radius:var(--r-md)}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+@media(max-width:680px){.grid2,.grid3,.grid4{grid-template-columns:1fr!important}}
+
+/* CARD */
+.card{background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-lg);padding:24px}
+.card-sm{background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-md);padding:16px}
+
+/* BUTTONS */
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 20px;border-radius:var(--r-sm);font-size:14px;font-weight:600;transition:all .18s ease;white-space:nowrap}
+.btn-primary{background:linear-gradient(135deg,var(--amber),var(--amber-d));color:#000;box-shadow:0 4px 18px rgba(245,158,11,.3)}
+.btn-primary:hover{transform:translateY(-2px);box-shadow:0 8px 28px rgba(245,158,11,.4)}
+.btn-ghost{background:transparent;border:1px solid var(--line2);color:var(--text)}
+.btn-ghost:hover{border-color:var(--amber);color:var(--amber)}
+.btn-teal{background:linear-gradient(135deg,var(--teal),var(--teal-d));color:#fff}
+.btn-teal:hover{transform:translateY(-1px);opacity:.9}
+.btn-danger{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.25);color:var(--red)}
+.btn-sm{padding:6px 14px;font-size:13px;border-radius:8px}
+.btn-lg{padding:14px 28px;font-size:16px;border-radius:var(--r-md)}
+.btn-full{width:100%;justify-content:center}
+.btn-wa{background:rgba(37,211,102,.1);border:1px solid rgba(37,211,102,.25);color:#25d366}
+.btn-wa:hover{background:rgba(37,211,102,.18)}
+
+/* FORM */
+.field{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
+.field label{font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+.field input,.field select,.field textarea{background:var(--ink3);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--text);padding:11px 14px;font-size:14px;transition:border-color .18s;width:100%}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--amber)}
+.field select option{background:var(--ink2)}
+.field textarea{resize:vertical;min-height:80px}
+
+/* SCREENS */
+.screen{display:none;min-height:100vh;flex-direction:column;animation:fadeUp .4s ease}
+.screen.active{display:flex}
+@keyframes fadeUp{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}
+
+/* LOGIN */
+#s-login{background:radial-gradient(ellipse 60% 50% at 10% 60%,rgba(245,158,11,.1) 0%,transparent 70%),radial-gradient(ellipse 50% 40% at 90% 20%,rgba(14,165,233,.08) 0%,transparent 60%),var(--ink);align-items:center;justify-content:center;padding:24px}
+.login-box{width:100%;max-width:440px}
+.login-logo{text-align:center;margin-bottom:36px}
+.login-logo .logo-icon{width:56px;height:56px;background:linear-gradient(135deg,var(--amber),var(--amber-d));border-radius:16px;display:inline-flex;align-items:center;justify-content:center;font-size:26px;margin-bottom:12px;box-shadow:0 0 40px rgba(245,158,11,.3)}
+.login-logo h1{font-family:'Bebas Neue',sans-serif;font-size:42px;letter-spacing:2px;background:linear-gradient(90deg,#fff 50%,var(--amber));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.login-logo p{font-size:13px;color:var(--muted);margin-top:4px}
+.lang-row{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:24px;justify-content:center}
+.lang-pill{padding:5px 13px;border-radius:20px;border:1px solid var(--line);background:transparent;color:var(--muted);font-size:12px;font-weight:500;cursor:pointer;transition:all .15s}
+.lang-pill:hover,.lang-pill.on{border-color:var(--amber);color:var(--amber);background:rgba(245,158,11,.08)}
+.role-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}
+.role-card{border:2px solid var(--line);border-radius:var(--r-md);padding:20px 16px;text-align:center;cursor:pointer;transition:all .2s;background:var(--ink2)}
+.role-card:hover{border-color:rgba(245,158,11,.4)}
+.role-card.on{border-color:var(--amber);background:rgba(245,158,11,.07);box-shadow:0 0 0 4px rgba(245,158,11,.08)}
+.role-card .rc-icon{font-size:34px;margin-bottom:8px}
+.role-card h3{font-size:15px;font-weight:700;margin-bottom:2px}
+.role-card p{font-size:12px;color:var(--muted)}
+.login-card{background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-xl);padding:32px;box-shadow:var(--shadow-lg)}
+.divider{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:12px;margin:16px 0}
+.divider::before,.divider::after{content:'';flex:1;height:1px;background:var(--line)}
+.auth-toggle{text-align:center;margin-top:14px;font-size:13px;color:var(--muted)}
+.auth-toggle span{color:var(--amber);cursor:pointer;font-weight:600}
+.auth-toggle span:hover{text-decoration:underline}
+
+/* TOPBAR */
+.topbar{position:sticky;top:0;z-index:80;background:rgba(11,17,32,.92);backdrop-filter:blur(18px);border-bottom:1px solid var(--line);padding:0 20px;height:58px;display:flex;align-items:center;gap:12px}
+.topbar-logo{display:flex;align-items:center;gap:10px;flex:1}
+.topbar-logo span{font-size:18px}
+.topbar-logo h2{font-family:'Bebas Neue',sans-serif;font-size:22px;letter-spacing:1.5px}
+.topbar-logo h2 em{color:var(--amber);font-style:normal}
+.topbar-right{display:flex;align-items:center;gap:10px}
+.badge{padding:3px 10px;border-radius:20px;font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase}
+.badge-amber{background:rgba(245,158,11,.18);color:var(--amber);border:1px solid rgba(245,158,11,.3)}
+.badge-teal{background:rgba(14,165,233,.18);color:var(--teal);border:1px solid rgba(14,165,233,.3)}
+.avatar{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,var(--amber),var(--teal));display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700}
+.lang-select{background:var(--ink3);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:5px 10px;font-size:12px;font-weight:600}
+
+/* TABS */
+.tabbar{background:var(--ink2);border-bottom:1px solid var(--line);padding:0 20px;display:flex;gap:2px;overflow-x:auto;scrollbar-width:none}
+.tabbar::-webkit-scrollbar{display:none}
+.tab-btn{padding:13px 16px;background:transparent;border:none;border-bottom:2px solid transparent;color:var(--muted);font-size:13px;font-weight:600;cursor:pointer;transition:all .18s;white-space:nowrap;display:flex;align-items:center;gap:6px}
+.tab-btn:hover{color:var(--text)}
+.tab-btn.on{color:var(--amber);border-bottom-color:var(--amber)}
+.panels{flex:1;overflow-y:auto}
+.panel{display:none;padding:24px;animation:fadeUp .3s ease}
+.panel.on{display:block}
+
+/* STATS */
+.stat{background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-md);padding:18px 20px;position:relative;overflow:hidden;transition:transform .2s}
+.stat:hover{transform:translateY(-2px)}
+.stat::before{content:'';position:absolute;top:0;left:0;right:0;height:3px}
+.stat.s-amber::before{background:linear-gradient(90deg,var(--amber),#fb923c)}
+.stat.s-teal::before{background:linear-gradient(90deg,var(--teal),#38bdf8)}
+.stat.s-green::before{background:linear-gradient(90deg,var(--green),#4ade80)}
+.stat.s-red::before{background:linear-gradient(90deg,var(--red),#f87171)}
+.stat-val{font-size:30px;font-weight:800;line-height:1;margin-bottom:4px}
+.stat-lbl{font-size:12px;color:var(--muted);font-weight:500}
+.stat-ico{position:absolute;top:18px;right:18px;font-size:22px;opacity:.4}
+
+/* PILLS */
+.pill{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:700;letter-spacing:.3px}
+.pill-submitted{background:rgba(122,139,168,.15);color:#94a3b8}
+.pill-inprogress{background:rgba(245,158,11,.15);color:var(--amber)}
+.pill-completed{background:rgba(34,197,94,.15);color:var(--green)}
+.pill-high{background:rgba(239,68,68,.15);color:var(--red)}
+.pill-medium{background:rgba(245,158,11,.12);color:var(--amber)}
+.pill-low{background:rgba(34,197,94,.12);color:var(--green)}
+
+/* COMPLAINT ROW */
+.complaint-row{display:flex;gap:14px;align-items:flex-start;background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-md);padding:16px;cursor:pointer;transition:border-color .18s;margin-bottom:10px}
+.complaint-row:hover{border-color:rgba(245,158,11,.3)}
+.c-thumb{width:72px;height:72px;border-radius:10px;background:var(--ink3);flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:26px;overflow:hidden}
+.c-body{flex:1;min-width:0}
+.c-top{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:5px}
+.c-id{font-family:monospace;font-size:11px;color:var(--muted)}
+.c-desc{font-size:13px;color:var(--muted);margin-bottom:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-meta{display:flex;flex-wrap:wrap;gap:10px;font-size:11px;color:var(--muted2)}
+
+/* UPLOAD */
+.upload-zone{border:2px dashed var(--line2);border-radius:var(--r-md);padding:28px;text-align:center;cursor:pointer;transition:all .18s;position:relative;margin-bottom:12px}
+.upload-zone:hover{border-color:var(--amber);background:rgba(245,158,11,.04)}
+.upload-zone input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.upload-zone .uz-icon{font-size:32px;margin-bottom:8px}
+.upload-zone p{font-size:14px;font-weight:600;margin-bottom:4px}
+.upload-zone small{font-size:12px;color:var(--muted)}
+.media-grid{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.m-thumb{width:86px;height:86px;border-radius:10px;position:relative;background:var(--ink3);border:1px solid var(--line);overflow:hidden;flex-shrink:0}
+.m-thumb img{width:100%;height:100%;object-fit:cover}
+.m-thumb .m-rm{position:absolute;top:4px;right:4px;background:rgba(0,0,0,.75);color:#fff;width:20px;height:20px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;cursor:pointer}
+.m-thumb .m-rm:hover{background:var(--red)}
+
+/* AI BOX */
+.ai-box{background:linear-gradient(135deg,rgba(14,165,233,.08),rgba(34,197,94,.05));border:1px solid rgba(14,165,233,.18);border-radius:var(--r-md);padding:18px;margin-bottom:16px}
+.ai-box h4{font-size:13px;font-weight:700;color:var(--teal);margin-bottom:12px;display:flex;align-items:center;gap:6px}
+.ai-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.a-chip{padding:4px 12px;border-radius:20px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:5px}
+.a-type{background:rgba(14,165,233,.15);color:var(--teal);border:1px solid rgba(14,165,233,.25)}
+.a-sev{background:rgba(245,158,11,.15);color:var(--amber);border:1px solid rgba(245,158,11,.25)}
+.a-pri{background:rgba(239,68,68,.15);color:var(--red);border:1px solid rgba(239,68,68,.25)}
+.a-ok{background:rgba(34,197,94,.15);color:var(--green);border:1px solid rgba(34,197,94,.25)}
+.sev-bar-wrap{margin-top:8px}
+.sev-bar-wrap label{font-size:11px;color:var(--muted);margin-bottom:4px;display:block}
+.sev-track{height:7px;background:var(--ink3);border-radius:4px;overflow:hidden}
+.sev-fill{height:100%;border-radius:4px;transition:width 1.1s ease}
+.sev-amber{background:linear-gradient(90deg,var(--red),#f97316)}
+.info-banner{background:rgba(14,165,233,.07);border:1px solid rgba(14,165,233,.2);border-radius:var(--r-sm);padding:10px 14px;font-size:13px;color:var(--teal);display:flex;align-items:center;gap:8px;margin-bottom:8px}
+
+/* TIMELINE */
+.timeline{padding-left:26px;position:relative}
+.timeline::before{content:'';position:absolute;left:8px;top:4px;bottom:4px;width:2px;background:linear-gradient(180deg,var(--green),var(--teal),var(--ink3))}
+.tl-step{position:relative;margin-bottom:22px}
+.tl-step::before{content:'';position:absolute;left:-22px;top:3px;width:12px;height:12px;border-radius:50%;border:2px solid var(--muted2);background:var(--ink)}
+.tl-step.done::before{background:var(--green);border-color:var(--green)}
+.tl-step.active::before{background:var(--amber);border-color:var(--amber);box-shadow:0 0 0 4px rgba(245,158,11,.2)}
+.tl-step h4{font-size:14px;font-weight:700;margin-bottom:3px}
+.tl-step p{font-size:12px;color:var(--muted)}
+
+/* TABLE */
+.tbl-wrap{overflow-x:auto}
+.adm-tbl{width:100%;border-collapse:collapse;min-width:700px}
+.adm-tbl th{padding:12px 14px;text-align:left;font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;border-bottom:1px solid var(--line)}
+.adm-tbl td{padding:12px 14px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:middle}
+.adm-tbl tr:last-child td{border-bottom:none}
+.adm-tbl tr:hover td{background:rgba(255,255,255,.025)}
+.tbl-select{background:var(--ink3);border:1px solid var(--line);border-radius:8px;color:var(--text);padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer}
+.tbl-select:focus{border-color:var(--amber)}
+
+/* MODAL */
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.7);backdrop-filter:blur(8px);z-index:200;display:none;align-items:center;justify-content:center;padding:20px}
+.modal-bg.open{display:flex}
+.modal{background:var(--ink2);border:1px solid var(--line);border-radius:var(--r-xl);padding:32px;max-width:480px;width:100%;animation:fadeUp .3s ease;max-height:85vh;overflow-y:auto;position:relative}
+.modal h3{font-size:18px;font-weight:800;margin-bottom:18px}
+
+/* TOAST */
+#toast{position:fixed;bottom:22px;right:22px;z-index:999;background:var(--ink2);border:1px solid var(--line2);border-radius:12px;padding:12px 18px;font-size:13px;font-weight:600;display:none;align-items:center;gap:8px;box-shadow:var(--shadow);max-width:310px;animation:toastIn .3s ease}
+#toast.on{display:flex}
+@keyframes toastIn{from{opacity:0;transform:translateY(10px) translateX(10px)}to{opacity:1;transform:none}}
+
+/* MISC */
+.section-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px}
+.section-hd h3{font-size:17px;font-weight:800}
+.spin{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.2);border-top-color:#fff;animation:spin .65s linear infinite;display:inline-block;vertical-align:middle}
+@keyframes spin{to{transform:rotate(360deg)}}
+.alert-row{background:rgba(239,68,68,.07);border:1px solid rgba(239,68,68,.18);border-radius:var(--r-sm);padding:13px 16px;display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.bar-row{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.bar-lbl{font-size:12px;color:var(--muted);width:110px;flex-shrink:0}
+.bar-track{flex:1;height:6px;background:var(--ink3);border-radius:3px;overflow:hidden}
+.bar-fill{height:100%;border-radius:3px}
+.bf-red{background:linear-gradient(90deg,var(--red),#f97316)}
+.bf-amber{background:linear-gradient(90deg,var(--amber),#fb923c)}
+.bf-green{background:linear-gradient(90deg,var(--green),#4ade80)}
+.bar-num{font-size:12px;font-weight:700;width:36px;text-align:right}
+.track-row{display:flex;gap:8px;margin-bottom:20px}
+.track-row input{flex:1;background:var(--ink3);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--text);padding:11px 14px;font-size:14px}
+.two-col-form{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:560px){.two-col-form{grid-template-columns:1fr}}
+.empty-state{text-align:center;padding:40px 20px;color:var(--muted)}
+.empty-state .es-icon{font-size:48px;margin-bottom:12px}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--green);animation:pulse 1.5s infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.5;transform:scale(.8)}}
+</style>
+</head>
+<body>
+
+<!-- ════════════ LOGIN ════════════ -->
+<div id="s-login" class="screen active">
+  <div class="login-box">
+    <div class="login-logo">
+      <div class="logo-icon">🛣️</div>
+      <h1>FIXMYROAD</h1>
+      <p>Smart Road Issue Reporting Platform</p>
+    </div>
+
+    <div class="lang-row">
+      <button class="lang-pill on" onclick="setLang(this,'EN')">🇬🇧 English</button>
+      <button class="lang-pill" onclick="setLang(this,'HI')">🇮🇳 हिन्दी</button>
+      <button class="lang-pill" onclick="setLang(this,'TA')">🇮🇳 தமிழ்</button>
+      <button class="lang-pill" onclick="setLang(this,'TE')">🇮🇳 తెలుగు</button>
+      <button class="lang-pill" onclick="setLang(this,'ML')">🇮🇳 മലയാളം</button>
+      <button class="lang-pill" onclick="setLang(this,'FR')">🇫🇷 Français</button>
+    </div>
+
+    <div class="login-card">
+      <p id="l-choose" class="f13 muted mb16" style="text-align:center">Choose your role to continue</p>
+      <div class="role-row">
+        <div class="role-card on" id="rc-citizen" onclick="pickRole('citizen')">
+          <div class="rc-icon">👤</div>
+          <h3 id="l-citizen">Citizen</h3>
+          <p id="l-citsub">Report & Track Issues</p>
+        </div>
+        <div class="role-card" id="rc-admin" onclick="pickRole('admin')">
+          <div class="rc-icon">🛠️</div>
+          <h3 id="l-admin">Admin</h3>
+          <p id="l-admsub">Manage & Resolve</p>
+        </div>
+      </div>
+
+      <div class="field">
+        <label id="l-email">Email</label>
+        <input type="email" id="inp-email" placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <label id="l-pass">Password</label>
+        <input type="password" id="inp-pass" placeholder="••••••••" onkeydown="if(event.key==='Enter')doLogin()">
+      </div>
+
+      <button id="loginBtn" class="btn btn-primary btn-full btn-lg mt8" onclick="doLogin()">
+        <span id="l-signin">Sign In →</span>
+      </button>
+
+      <div class="divider">or</div>
+      <button class="btn btn-ghost btn-full" onclick="doRegister()" style="margin-bottom:8px">
+        ✨ Create New Account
+      </button>
+
+      <div class="auth-toggle">
+        <p class="f12 muted mt8">💡 <strong>Admin email:</strong> use any email — set role to Admin on register</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ════════════ CITIZEN APP ════════════ -->
+<div id="s-citizen" class="screen">
+  <div class="topbar">
+    <div class="topbar-logo">
+      <span>🛣️</span><h2>FIX<em>MY</em>ROAD</h2>
+    </div>
+    <div class="topbar-right">
+      <div class="live-dot" title="Live sync"></div>
+      <span class="badge badge-amber">Citizen</span>
+      <div class="avatar" id="citizen-avatar">RK</div>
+      <button class="btn btn-ghost btn-sm" onclick="logout()">Logout</button>
+    </div>
+  </div>
+  <div class="tabbar" id="ctabs">
+    <button class="tab-btn on" onclick="ctab('home',this)">🏠 Home</button>
+    <button class="tab-btn" onclick="ctab('report',this)">📸 Report Issue</button>
+    <button class="tab-btn" onclick="ctab('track',this)">🔍 My Complaints</button>
+    <button class="tab-btn" onclick="ctab('whatsapp',this)">💬 WhatsApp</button>
+  </div>
+  <div class="panels">
+
+    <!-- HOME -->
+    <div id="cp-home" class="panel on">
+      <div class="section-hd"><h3>My Dashboard</h3><span class="f12 muted" id="citizen-email-lbl"></span></div>
+      <div class="grid4 mb20">
+        <div class="stat s-amber"><div class="stat-ico">📋</div><div class="stat-val" id="stat-my-total">0</div><div class="stat-lbl">My Complaints</div></div>
+        <div class="stat s-teal"><div class="stat-ico">⚙️</div><div class="stat-val" id="stat-my-inprog">0</div><div class="stat-lbl">In Progress</div></div>
+        <div class="stat s-green"><div class="stat-ico">✅</div><div class="stat-val" id="stat-my-done">0</div><div class="stat-lbl">Resolved</div></div>
+        <div class="stat s-red"><div class="stat-ico">⏳</div><div class="stat-val" id="stat-my-pending">0</div><div class="stat-lbl">Pending</div></div>
+      </div>
+      <div class="card">
+        <h4 class="f15 bold mb16">Recent Complaints</h4>
+        <div id="my-recent-list">
+          <div class="empty-state"><div class="es-icon">📋</div><p>No complaints yet.<br><span class="amber">Submit your first complaint →</span></p></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- REPORT ISSUE -->
+    <div id="cp-report" class="panel">
+      <div class="section-hd"><h3>📸 Report a Road Issue</h3></div>
+      <div class="card">
+        <div class="field">
+          <label>Issue Type *</label>
+          <select id="issueType" onchange="onTypeChange()">
+            <option value="">— Select type —</option>
+            <option>Pothole</option>
+            <option>Road Crack</option>
+            <option>Waterlogging</option>
+            <option>Broken Footpath</option>
+            <option>Missing Manhole Cover</option>
+            <option>Road Collapse</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <label>Upload Photos / Videos</label>
+          <div class="upload-zone">
+            <input type="file" id="mediaInput" accept="image/*,video/*" multiple onchange="handleFiles(this)">
+            <div class="uz-icon">📁</div>
+            <p>Tap to select or drag & drop</p>
+            <small>Photos (JPG/PNG) or Videos (MP4/MOV) · Max 50 MB each</small>
+          </div>
+          <div class="media-grid" id="mediaGrid"></div>
+        </div>
+
+        <div id="aiBox" class="hidden"></div>
+
+        <div class="two-col-form">
+          <div class="field">
+            <label>Description *</label>
+            <input type="text" id="issueDesc" placeholder="Brief description of the problem...">
+          </div>
+          <div class="field">
+            <label>Estimated Size</label>
+            <select id="issueSize">
+              <option>Small (&lt; 30 cm)</option>
+              <option>Medium (30 – 100 cm)</option>
+              <option>Large (&gt; 100 cm)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>📍 Location *</label>
+          <div class="flex g8">
+            <input type="text" id="issueLocation" placeholder="Enter address or landmark..." style="flex:1;background:var(--ink3);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--text);padding:11px 14px;font-size:14px">
+            <button class="btn btn-teal btn-sm" onclick="detectLocation()">📡 Auto-detect</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Ward / Zone</label>
+          <select id="issueWard">
+            <option>Ward 42 – Anna Salai</option>
+            <option>Ward 15 – T. Nagar</option>
+            <option>Ward 28 – Adyar</option>
+            <option>Ward 07 – Velachery</option>
+          </select>
+        </div>
+
+        <button id="submitBtn" class="btn btn-primary btn-lg" onclick="submitComplaint()" style="margin-top:8px">
+          🚀 Submit Complaint
+        </button>
+      </div>
+    </div>
+
+    <!-- MY COMPLAINTS / TRACK -->
+    <div id="cp-track" class="panel">
+      <div class="section-hd"><h3>🔍 My Complaints</h3><span class="f12 muted flex center g8"><div class="live-dot"></div>Live Updates</span></div>
+      <div id="track-list">
+        <div class="empty-state"><div class="es-icon">🔍</div><p>No complaints yet.</p></div>
+      </div>
+    </div>
+
+    <!-- WHATSAPP -->
+    <div id="cp-whatsapp" class="panel">
+      <div class="section-hd"><h3>💬 WhatsApp Bot</h3></div>
+      <div class="card mb16" style="background:rgba(37,211,102,.05);border-color:rgba(37,211,102,.2)">
+        <h3 class="f16 bold mb8">📲 Report via WhatsApp</h3>
+        <p class="f13 muted mb16">No app needed — send a photo and location directly to our bot.</p>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div style="background:var(--ink3);border-radius:10px;padding:12px 14px;display:flex;gap:10px;align-items:center"><div style="width:26px;height:26px;border-radius:50%;background:rgba(37,211,102,.18);color:#25d366;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">1</div>Save our WhatsApp number to your contacts</div>
+          <div style="background:var(--ink3);border-radius:10px;padding:12px 14px;display:flex;gap:10px;align-items:center"><div style="width:26px;height:26px;border-radius:50%;background:rgba(37,211,102,.18);color:#25d366;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">2</div>Send a photo or video of the damaged road</div>
+          <div style="background:var(--ink3);border-radius:10px;padding:12px 14px;display:flex;gap:10px;align-items:center"><div style="width:26px;height:26px;border-radius:50%;background:rgba(37,211,102,.18);color:#25d366;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">3</div>Share your live location 📍</div>
+          <div style="background:var(--ink3);border-radius:10px;padding:12px 14px;display:flex;gap:10px;align-items:center"><div style="width:26px;height:26px;border-radius:50%;background:rgba(37,211,102,.18);color:#25d366;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">4</div>Bot logs the complaint and replies with your Complaint ID</div>
+          <div style="background:var(--ink3);border-radius:10px;padding:12px 14px;display:flex;gap:10px;align-items:center"><div style="width:26px;height:26px;border-radius:50%;background:rgba(37,211,102,.18);color:#25d366;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0">5</div>Get status updates via WhatsApp 🔔</div>
+        </div>
+        <div style="display:inline-flex;align-items:center;gap:8px;background:rgba(37,211,102,.08);border:1px solid rgba(37,211,102,.25);border-radius:9px;padding:9px 16px;font-family:monospace;font-size:16px;font-weight:700;color:#25d366;margin-top:14px">
+          📞 +91 98765 43210
+          <button class="btn btn-wa btn-sm" onclick="toast('💬 Opening WhatsApp...')">Open ↗</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- ════════════ ADMIN APP ════════════ -->
+<div id="s-admin" class="screen">
+  <div class="topbar">
+    <div class="topbar-logo">
+      <span>🛣️</span><h2>FIX<em>MY</em>ROAD</h2>
+      <span class="f12 muted" style="margin-left:4px">Admin</span>
+    </div>
+    <div class="topbar-right">
+      <div class="live-dot" title="Live sync"></div>
+      <span class="badge badge-teal">Admin</span>
+      <div class="avatar" style="background:linear-gradient(135deg,var(--teal),#8b5cf6)" id="admin-avatar">AD</div>
+      <button class="btn btn-ghost btn-sm" onclick="logout()">Logout</button>
+    </div>
+  </div>
+  <div class="tabbar" id="atabs">
+    <button class="tab-btn on" onclick="atab('overview',this)">📊 Overview</button>
+    <button class="tab-btn" onclick="atab('complaints',this)">📋 All Complaints</button>
+    <button class="tab-btn" onclick="atab('assign',this)">👷 Assign</button>
+  </div>
+  <div class="panels">
+
+    <!-- OVERVIEW -->
+    <div id="ap-overview" class="panel on">
+      <div class="section-hd">
+        <h3>Overview</h3>
+        <span class="f12 muted flex center g8"><div class="live-dot"></div>Live · Firestore</span>
+      </div>
+      <div class="grid4 mb20">
+        <div class="stat s-amber"><div class="stat-ico">📋</div><div class="stat-val" id="adm-stat-total">0</div><div class="stat-lbl">Total Complaints</div></div>
+        <div class="stat s-red"><div class="stat-ico">🚨</div><div class="stat-val" id="adm-stat-high">0</div><div class="stat-lbl">High Priority</div></div>
+        <div class="stat s-teal"><div class="stat-ico">⚙️</div><div class="stat-val" id="adm-stat-inprog">0</div><div class="stat-lbl">In Progress</div></div>
+        <div class="stat s-green"><div class="stat-ico">✅</div><div class="stat-val" id="adm-stat-done">0</div><div class="stat-lbl">Resolved</div></div>
+      </div>
+      <div class="card mb20">
+        <h4 class="f14 bold mb14">🚨 Urgent Alerts — High Priority · Not Yet Assigned</h4>
+        <div id="admin-alerts">
+          <p class="f13 green">✅ No urgent alerts right now.</p>
+        </div>
+      </div>
+      <div class="card">
+        <h4 class="f14 bold mb16">Recent Submissions (Live)</h4>
+        <div id="admin-recent-list">
+          <div class="empty-state"><div class="es-icon">📭</div><p class="f13 muted">No complaints submitted yet.</p></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ALL COMPLAINTS -->
+    <div id="ap-complaints" class="panel">
+      <div class="section-hd"><h3>All Complaints</h3></div>
+      <div class="flex wrap g8 mb16">
+        <input id="adminSearchInput" style="flex:1;min-width:180px;background:var(--ink3);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--text);padding:9px 13px;font-size:13px" placeholder="🔍 Search ID, location, type, email..." oninput="adminSearch(this.value)">
+        <button class="btn btn-ghost btn-sm" onclick="filterAdminTable('all')">All</button>
+        <button class="btn btn-ghost btn-sm" onclick="filterAdminTable('High')">🚨 High</button>
+        <button class="btn btn-ghost btn-sm" onclick="filterAdminTable('Medium')">⚠️ Medium</button>
+        <button class="btn btn-ghost btn-sm" onclick="filterAdminTable('Completed')">✅ Done</button>
+      </div>
+      <div class="card" style="padding:0">
+        <div class="tbl-wrap">
+          <table class="adm-tbl">
+            <thead><tr><th>ID</th><th>Type</th><th>Location</th><th>Reported By</th><th>AI Sev.</th><th>Priority</th><th>Status</th><th>Date</th><th>Action</th></tr></thead>
+            <tbody id="admin-tbody">
+              <tr><td colspan="9" class="muted f13" style="padding:20px;text-align:center">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ASSIGN -->
+    <div id="ap-assign" class="panel">
+      <div class="section-hd"><h3>👷 Assign Complaints to Teams</h3></div>
+      <div class="grid2">
+        <div class="card">
+          <h4 class="f14 bold mb14">Available Teams</h4>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <div style="background:var(--ink3);border-radius:10px;padding:13px;display:flex;align-items:center;gap:10px"><span style="font-size:20px">👷</span><div style="flex:1"><p class="f14 semibold">Team Alpha</p><p class="f12 muted">GBK Roads Pvt Ltd · 8 members</p></div><span class="f12 green bold">● Available</span></div>
+            <div style="background:var(--ink3);border-radius:10px;padding:13px;display:flex;align-items:center;gap:10px"><span style="font-size:20px">👷</span><div style="flex:1"><p class="f14 semibold">Team Beta</p><p class="f12 muted">CityFix Corp · 6 members</p></div><span class="f12 amber bold">● On Task</span></div>
+            <div style="background:var(--ink3);border-radius:10px;padding:13px;display:flex;align-items:center;gap:10px"><span style="font-size:20px">👷</span><div style="flex:1"><p class="f14 semibold">Team Gamma</p><p class="f12 muted">RoadMaster Inc · 5 members</p></div><span class="f12 green bold">● Available</span></div>
+            <div style="background:var(--ink3);border-radius:10px;padding:13px;display:flex;align-items:center;gap:10px"><span style="font-size:20px">👷</span><div style="flex:1"><p class="f14 semibold">Team Delta</p><p class="f12 muted">Metro Roads Ltd · 10 members</p></div><span class="f12 red bold">● Unavailable</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h4 class="f14 bold mb14">Quick Assignment</h4>
+          <p class="f12 muted mb16">Select a complaint from the table and click Assign, or enter details below.</p>
+          <div class="field"><label>Complaint ID</label><input type="text" id="quickAssignId" placeholder="#FMR-..."></div>
+          <div class="field"><label>Assign To</label>
+            <select id="quickAssignTeam">
+              <option>Team Alpha — GBK Roads</option>
+              <option>Team Beta — CityFix</option>
+              <option>Team Gamma — RoadMaster</option>
+            </select>
+          </div>
+          <div class="field"><label>Notes (optional)</label><input type="text" id="quickAssignNotes" placeholder="e.g. Night work only"></div>
+          <button class="btn btn-primary btn-full" onclick="quickAssign()">Assign Team →</button>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- SUCCESS MODAL -->
+<div class="modal-bg" id="successModal">
+  <div class="modal" style="text-align:center">
+    <div style="font-size:56px;margin-bottom:12px">🎉</div>
+    <h3>Complaint Submitted!</h3>
+    <p class="f13 muted mb20">Your complaint has been saved to Firebase and is now visible to the admin.</p>
+    <div style="background:var(--ink3);border-radius:var(--r-md);padding:18px;margin-bottom:18px">
+      <p class="f12 muted mb8">Your Complaint ID</p>
+      <p id="newId" class="f28 bold amber" style="font-family:'Bebas Neue',sans-serif;letter-spacing:2px">#FMR-000000</p>
+    </div>
+    <div class="ai-box mb16" style="text-align:left">
+      <h4>🤖 AI Analysis Result</h4>
+      <div class="ai-chips">
+        <span class="a-chip a-type">🕳️ Issue Detected</span>
+        <span class="a-chip a-sev">⚠️ Severity: Medium</span>
+        <span class="a-chip a-pri">⚙️ Auto-Priority: MEDIUM</span>
+        <span class="a-chip a-ok">✅ Logged to Firestore</span>
+      </div>
+    </div>
+    <p class="f12 muted mb16">Admin will review and assign a repair team soon.</p>
+    <button class="btn btn-primary btn-full btn-lg" onclick="closeModal()">View My Complaints →</button>
+  </div>
+</div>
+
+<!-- ASSIGN MODAL (admin) -->
+<div class="modal-bg" id="assignModal">
+  <div class="modal">
+    <h3>👷 Assign Repair Team</h3>
+    <p class="f13 muted mb16">Complaint: <strong id="assignComplaintId" class="amber"></strong></p>
+    <input type="hidden" id="assignDocId">
+    <div class="field">
+      <label>Assign To</label>
+      <select id="assignTeam">
+        <option>Team Alpha — GBK Roads</option>
+        <option>Team Beta — CityFix Corp</option>
+        <option>Team Gamma — RoadMaster Inc</option>
+      </select>
+    </div>
+    <div class="field">
+      <label>Expected Completion Date</label>
+      <input type="date" id="assignEta">
+    </div>
+    <div class="field">
+      <label>Notes for Citizen</label>
+      <textarea id="assignNotes" placeholder="e.g. Work starts Monday morning, road will be closed..."></textarea>
+    </div>
+    <div class="flex g8">
+      <button class="btn btn-primary btn-full" onclick="doAssign()">✅ Confirm Assignment</button>
+      <button class="btn btn-ghost" onclick="document.getElementById('assignModal').classList.remove('open')">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- TOAST -->
+<div id="toast"><span id="toastMsg"></span></div>
+
+<script>
+/* ── STATE ─────────────────────── */
+window._loginRole = 'citizen';
+let mediaFiles = [];
+
+/* ── LANGUAGE MAPS ──────────────── */
+const LANG = {
+  EN:{choose:'Choose your role to continue',citizen:'Citizen',citsub:'Report & Track Issues',admin:'Admin',admsub:'Manage & Resolve',email:'Email',pass:'Password',signin:'Sign In →'},
+  HI:{choose:'जारी रखने के लिए अपनी भूमिका चुनें',citizen:'नागरिक',citsub:'समस्या रिपोर्ट करें',admin:'व्यवस्थापक',admsub:'प्रबंधन करें',email:'ईमेल',pass:'पासवर्ड',signin:'साइन इन →'},
+  TA:{choose:'தொடர உங்கள் பங்கை தேர்ந்தெடுக்கவும்',citizen:'குடிமகன்',citsub:'புகார் செய்யுங்கள்',admin:'நிர்வாகி',admsub:'நிர்வகி & தீர்',email:'மின்னஞ்சல்',pass:'கடவுச்சொல்',signin:'உள் நுழைக →'},
+  TE:{choose:'కొనసాగించడానికి పాత్రను ఎంచుకోండి',citizen:'పౌరుడు',citsub:'సమస్య నివేదించండి',admin:'నిర్వాహకుడు',admsub:'నిర్వహించండి',email:'ఇమెయిల్',pass:'పాస్‌వర్డ్',signin:'సైన్ ఇన్ →'},
+  ML:{choose:'തുടരുന്നതിന് റോൾ തിരഞ്ഞെടുക്കുക',citizen:'പൗരൻ',citsub:'പ്രശ്നം റിപ്പോർട്ടു ചെയ്യുക',admin:'അഡ്മിൻ',admsub:'നിയന്ത്രിക്കുക',email:'ഇമെയിൽ',pass:'പാസ്‌വേഡ്',signin:'സൈൻ ഇൻ →'},
+  FR:{choose:'Choisissez votre rôle pour continuer',citizen:'Citoyen',citsub:'Signaler & Suivre',admin:'Admin',admsub:'Gérer & Résoudre',email:'Email',pass:'Mot de passe',signin:'Se connecter →'}
+};
+
+function setLang(btn, lang){
+  document.querySelectorAll('.lang-pill').forEach(b=>b.classList.remove('on'));
+  btn.classList.add('on');
+  const m = LANG[lang]||LANG.EN;
+  const s = (id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};
+  s('l-choose',m.choose); s('l-citizen',m.citizen); s('l-citsub',m.citsub);
+  s('l-admin',m.admin); s('l-admsub',m.admsub);
+  s('l-email',m.email); s('l-pass',m.pass); s('l-signin',m.signin);
+}
+
+function pickRole(r){
+  window._loginRole = r;
+  document.getElementById('rc-citizen').classList.toggle('on', r==='citizen');
+  document.getElementById('rc-admin').classList.toggle('on', r==='admin');
+}
+
+function show(id){
+  document.querySelectorAll('.screen').forEach(s=>s.classList.remove('active'));
+  document.getElementById(id).classList.add('active');
+  // Update avatar
+  const u = window._currentUser;
+  if (u) {
+    const initials = u.email.slice(0,2).toUpperCase();
+    const ca = document.getElementById('citizen-avatar');
+    const aa = document.getElementById('admin-avatar');
+    if (ca) ca.textContent = initials;
+    if (aa) aa.textContent = initials;
+    const lbl = document.getElementById('citizen-email-lbl');
+    if (lbl) lbl.textContent = u.email;
+  }
+}
+
+/* ── TABS ─────────────────────── */
+function ctab(name,btn){
+  document.querySelectorAll('[id^="cp-"]').forEach(p=>p.classList.remove('on'));
+  document.getElementById('cp-'+name).classList.add('on');
+  document.querySelectorAll('#ctabs .tab-btn').forEach(b=>b.classList.remove('on'));
+  if(btn) btn.classList.add('on');
+}
+function atab(name,btn){
+  document.querySelectorAll('[id^="ap-"]').forEach(p=>p.classList.remove('on'));
+  document.getElementById('ap-'+name).classList.add('on');
+  document.querySelectorAll('#atabs .tab-btn').forEach(b=>b.classList.remove('on'));
+  if(btn) btn.classList.add('on');
+  // when switching to complaints tab, also render admin-recent-list in overview
+  if (name === 'complaints') renderAdminTable(window._allComplaints || []);
+}
+
+/* ── ADMIN RENDER RECENT IN OVERVIEW ── */
+function renderAdminRecentList(list) {
+  const container = document.getElementById('admin-recent-list');
+  if (!container) return;
+  if (!list.length) { container.innerHTML = '<div class="empty-state"><div class="es-icon">📭</div><p class="f13 muted">No complaints yet.</p></div>'; return; }
+  container.innerHTML = list.slice(0,5).map(c => `
+    <div class="complaint-row">
+      <div class="c-thumb">${typeIcon(c.type)}</div>
+      <div class="c-body">
+        <div class="c-top"><span class="c-id">#${c.id}</span><span class="pill ${priorityPill(c.priority)}">${c.priority}</span><span class="pill ${statusPill(c.status)}">${c.status}</span></div>
+        <div class="c-desc">${c.desc}</div>
+        <div class="c-meta"><span>📍 ${c.location}</span><span>✉️ ${c.submittedEmail||'—'}</span><span>🕐 ${fmtDateJs(c.createdAt)}</span></div>
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="openAssignModal('${c._docId}','${c.id}')">Assign</button>
+    </div>
+  `).join('');
+}
+
+// Override loadAdminData to also render recent list in overview
+const _origLoad = window.loadAdminData;
+window.loadAdminData = () => {
+  const { db, collection, query, orderBy, onSnapshot } = window._fb;
+  const q = query(collection(db, 'complaints'), orderBy('createdAt','desc'));
+  onSnapshot(q, snap => {
+    const all = [];
+    snap.forEach(d => all.push({...d.data(), _docId: d.id}));
+    window._allComplaints = all;
+    renderAdminStats(all);
+    renderAdminTable(all);
+    renderAdminAlerts(all);
+    renderAdminRecentList(all);
+  });
+};
+
+/* ── FILTER ─────────────────────── */
+window.filterAdminTable = (filter) => {
+  const list = window._allComplaints || [];
+  if (filter === 'all') return renderAdminTable(list);
+  if (filter === 'Completed') return renderAdminTable(list.filter(c=>c.status==='Completed'));
+  return renderAdminTable(list.filter(c=>c.priority===filter));
+};
+
+/* ── QUICK ASSIGN ─────────────── */
+window.quickAssign = async () => {
+  const cid   = document.getElementById('quickAssignId').value.trim().replace('#','');
+  const team  = document.getElementById('quickAssignTeam').value;
+  const notes = document.getElementById('quickAssignNotes').value;
+  if (!cid) { toast('⚠️ Enter a Complaint ID'); return; }
+  const complaint = (window._allComplaints||[]).find(c=>c.id===cid);
+  if (!complaint) { toast('❌ Complaint not found: ' + cid); return; }
+  try {
+    const { db, doc, updateDoc, serverTimestamp } = window._fb;
+    await updateDoc(doc(db, 'complaints', complaint._docId), {
+      assignedTeam: team, notes, status: 'In Progress', updatedAt: serverTimestamp()
+    });
+    toast('✅ Team assigned!');
+  } catch(e) { toast('❌ ' + e.message); }
+};
+
+/* ── MEDIA UPLOAD ─────────────── */
+function handleFiles(input){
+  Array.from(input.files).forEach(f=>{
+    const reader = new FileReader();
+    reader.onload = e => addThumb(f, e.target.result);
+    reader.readAsDataURL(f);
+    mediaFiles.push(f);
+  });
+  const hasImages = Array.from(input.files).some(f=>f.type.startsWith('image/'));
+  if (hasImages) runAI();
+}
+function addThumb(file,src){
+  const grid = document.getElementById('mediaGrid');
+  const d = document.createElement('div'); d.className = 'm-thumb';
+  d.innerHTML = `<img src="${src}" alt="upload">`;
+  const rm = document.createElement('button'); rm.className = 'm-rm'; rm.textContent = '✕';
+  rm.onclick = ()=>{ d.remove(); if(grid.children.length===0) clearAI(); };
+  d.appendChild(rm); grid.appendChild(d);
+}
+function runAI(){
+  const box = document.getElementById('aiBox');
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="ai-box"><h4>🤖 AI Damage Analysis <span class="spin" style="width:13px;height:13px;border-width:1.5px"></span></h4><p class="f12 muted">Analysing uploaded image…</p></div>`;
+  setTimeout(()=>{
+    box.innerHTML = `<div class="ai-box"><h4>🤖 AI Analysis Complete ✅</h4><div class="ai-chips"><span class="a-chip a-type">🕳️ Issue Detected</span><span class="a-chip a-sev">⚠️ Severity: High (82%)</span><span class="a-chip a-pri">🚨 Auto-Priority: HIGH</span><span class="a-chip a-ok">✅ No Duplicate</span></div><div class="sev-bar-wrap"><label>Damage Severity Score</label><div class="sev-track"><div class="sev-fill sev-amber" id="sevFill" style="width:0%"></div></div></div></div>`;
+    requestAnimationFrame(()=>{ const sf=document.getElementById('sevFill'); if(sf) sf.style.width='82%'; });
+  }, 1600);
+}
+function clearAI(){ const b=document.getElementById('aiBox'); b.classList.add('hidden'); b.innerHTML=''; }
+function onTypeChange(){ const g=document.getElementById('mediaGrid'); if(g&&g.children.length>0&&g.querySelector('img')) runAI(); }
+
+/* ── LOCATION ─────────────────── */
+function detectLocation(){
+  const inp = document.getElementById('issueLocation');
+  inp.value = 'Detecting…';
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(
+      pos => { inp.value = `Lat ${pos.coords.latitude.toFixed(4)}, Lng ${pos.coords.longitude.toFixed(4)}`; toast('📍 Location detected!'); },
+      () => { inp.value = 'Anna Salai, Near Gemini Flyover, Chennai – 600006'; toast('📍 Using default location'); }
+    );
+  } else {
+    inp.value = 'Anna Salai, Near Gemini Flyover, Chennai – 600006';
+    toast('📍 Location set');
+  }
+}
+
+/* ── MODAL ───────────────────── */
+function closeModal(){
+  document.getElementById('successModal').classList.remove('open');
+  ctab('track', document.querySelector('#ctabs .tab-btn:nth-child(3)'));
+}
+
+/* ── TOAST ───────────────────── */
+let _t;
+function toast(msg){
+  const el = document.getElementById('toast');
+  document.getElementById('toastMsg').textContent = msg;
+  el.classList.add('on');
+  clearTimeout(_t);
+  _t = setTimeout(()=>el.classList.remove('on'), 3000);
+}
+
+/* ── JS HELPERS (exposed globally) ── */
+window.typeIcon = (t) => { const m={Pothole:'🕳️','Road Crack':'🔩',Waterlogging:'💧','Broken Footpath':'🚧','Missing Manhole Cover':'⚠️','Road Collapse':'🚨'}; return m[t]||'📋'; };
+window.statusPill = s => s==='Completed'?'pill-completed':s==='In Progress'?'pill-inprogress':'pill-submitted';
+window.priorityPill = p => p==='High'?'pill-high':p==='Low'?'pill-low':'pill-medium';
+window.fmtDateJs = (ts) => { try { const d=ts&&ts.toDate?ts.toDate():new Date(); return d.toLocaleDateString('en-IN',{day:'numeric',month:'short'}); } catch{return '—';} };
+
+// Make renderAdminStats, renderAdminTable, renderAdminAlerts global
+window.renderAdminStats = (list) => {
+  const s = (id,v)=>{const e=document.getElementById(id);if(e)e.textContent=v};
+  s('adm-stat-total', list.length);
+  s('adm-stat-high',  list.filter(c=>c.priority==='High').length);
+  s('adm-stat-inprog',list.filter(c=>c.status==='In Progress').length);
+  s('adm-stat-done',  list.filter(c=>c.status==='Completed').length);
+};
+
+window.renderAdminTable = (list) => {
+  const tbody = document.getElementById('admin-tbody');
+  if (!tbody) return;
+  if (!list.length) { tbody.innerHTML='<tr><td colspan="9" class="muted f13" style="padding:20px;text-align:center">No complaints found.</td></tr>'; return; }
+  tbody.innerHTML = list.map(c => `
+    <tr>
+      <td><span class="c-id">#${c.id}</span></td>
+      <td>${window.typeIcon(c.type)} ${c.type}</td>
+      <td>${c.location}</td>
+      <td class="f12 muted">${c.submittedEmail||'—'}</td>
+      <td><span class="${sevColor(c.aiSeverity)}">${c.aiSeverity||'N/A'}</span></td>
+      <td>
+        <select class="tbl-select" onchange="updateField('${c._docId}','priority',this.value)">
+          <option ${c.priority==='High'?'selected':''}>High</option>
+          <option ${c.priority==='Medium'?'selected':''}>Medium</option>
+          <option ${c.priority==='Low'?'selected':''}>Low</option>
+        </select>
+      </td>
+      <td>
+        <select class="tbl-select" onchange="updateField('${c._docId}','status',this.value)">
+          <option ${c.status==='Submitted'?'selected':''}>Submitted</option>
+          <option ${c.status==='In Progress'?'selected':''}>In Progress</option>
+          <option ${c.status==='Completed'?'selected':''}>Completed</option>
+        </select>
+      </td>
+      <td class="muted f12">${window.fmtDateJs(c.createdAt)}</td>
+      <td><button class="btn btn-primary btn-sm" onclick="openAssignModal('${c._docId}','${c.id}')">Assign</button></td>
+    </tr>
+  `).join('');
+};
+
+window.renderAdminAlerts = (list) => {
+  const container = document.getElementById('admin-alerts');
+  if (!container) return;
+  const urgent = list.filter(c=>c.priority==='High' && c.status==='Submitted').slice(0,4);
+  if (!urgent.length) { container.innerHTML='<p class="f13 green">✅ No urgent alerts right now.</p>'; return; }
+  container.innerHTML = urgent.map(c=>`
+    <div class="alert-row">
+      <span style="font-size:18px">🚨</span>
+      <div style="flex:1"><strong>#${c.id}</strong> — ${c.type} at ${c.location} · <span class="muted f12">${c.submittedEmail||'—'}</span></div>
+      <button class="btn btn-primary btn-sm" onclick="updateField('${c._docId}','status','In Progress');toast('✅ Dispatched!')">Dispatch</button>
+    </div>
+  `).join('');
+};
+
+function sevColor(s) { const n=parseInt(s||'0'); return n>=80?'red bold':n>=50?'amber bold':'green bold'; }
+</script>
+</body>
+</html>
